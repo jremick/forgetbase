@@ -1,4 +1,4 @@
-FROM node:26.10.0-alpine@sha256:0b36e8c136b94cd4fcf02188228e76c31ad5872eef3fec8cbd2eee500cfd9e80 AS build
+FROM node:26.12.1-alpine@sha256:40cd011b55415bc894e45b02fdd5a5dfde056921b7d23a64c74f80497af48797 AS build
 
 RUN apk add --upgrade --no-cache 'libcrypto3>=3.5.8-r0' 'libssl3>=3.5.8-r0'
 
@@ -20,7 +20,19 @@ RUN node scripts/write-build-manifest.mjs
 RUN pnpm install --frozen-lockfile
 RUN pnpm build
 
-FROM node:26.10.0-alpine@sha256:0b36e8c136b94cd4fcf02188228e76c31ad5872eef3fec8cbd2eee500cfd9e80 AS runtime
+FROM node:26.12.1-alpine@sha256:40cd011b55415bc894e45b02fdd5a5dfde056921b7d23a64c74f80497af48797 AS runtime
+
+RUN apk add --no-cache ca-certificates \
+  && apk upgrade --no-cache ca-certificates ca-certificates-bundle \
+  && for package in ca-certificates ca-certificates-bundle; do \
+       installed="$(apk info -v --installed "$package" | grep -E "^${package}-[0-9]+-r[0-9]+$")" \
+       && version="${installed#${package}-}" \
+       && test "$(apk version -t "$version" 20261020-r0)" != '<' \
+       && printf '%s\n' "$installed" || exit 1; \
+     done
+# Use refreshed OS CA trust together with Node's certificate blocklist.
+ENV NODE_OPTIONS="--use-openssl-ca" \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
 RUN apk add --upgrade --no-cache 'libcrypto3>=3.5.8-r0' 'libssl3>=3.5.8-r0'
 
@@ -34,9 +46,12 @@ ARG FORGETBASE_SOURCE_REVISION
 LABEL org.opencontainers.image.revision=$FORGETBASE_SOURCE_REVISION
 USER node
 
-# Migrations run only in the api (see apps/api/src/server.ts, under the
-# repository migration lock). The worker verifies the schema exists instead.
-# Run node directly (no sh/pnpm wrapper as PID 1) so SIGTERM reaches the worker
-# and its exit code is the container's exit code.
+# Requires build-time egress (L3); all controls run as the runtime user.
+RUN timeout 30s node --use-openssl-ca -e "require('https').get('https://dv-g3b-emudhra.we-have-a-problem.com/',()=>{console.error('EMUDHRA_UNEXPECTED_SUCCESS');process.exit(1)}).on('error',e=>{console.log('EMUDHRA_NEGATIVE '+e.code);process.exit(['CERT_REVOKED','UNABLE_TO_GET_ISSUER_CERT_LOCALLY'].includes(e.code)?0:1)})" \
+  && timeout 30s node --use-openssl-ca -e "require('https').get('https://api.resend.com',r=>{console.log('RESEND_TLS_OK HTTP '+r.statusCode);process.exit(0)}).on('error',e=>{console.error(e.code);process.exit(1)})" \
+  && timeout 30s node --use-openssl-ca -e "require('https').get('https://api.github.com/',r=>{console.log('GITHUB_TLS_OK HTTP '+r.statusCode);process.exit(0)}).on('error',e=>{console.error(e.code);process.exit(1)})"
+
+# The API owns migrations. The worker checks the schema and receives SIGTERM directly.
+# Keep the explicit CA flag even if a service variable replaces NODE_OPTIONS.
 ENV FORGETBASE_AUTO_MIGRATE=false
-CMD ["node", "apps/worker/dist/index.js"]
+CMD ["node", "--use-openssl-ca", "apps/worker/dist/index.js"]

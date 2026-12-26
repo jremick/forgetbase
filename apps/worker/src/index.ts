@@ -903,7 +903,6 @@ export async function startWorker(): Promise<void> {
     throw error;
   }
 
-  console.log("ForgetBase worker idle loop started.");
   const scheduler = startScheduledJobs(buildMaintenanceJobDefinitions(runtime));
 
   const heartbeat = setInterval(() => {
@@ -920,6 +919,7 @@ export async function startWorker(): Promise<void> {
 
   process.once("SIGINT", (signal) => void shutdown(signal));
   process.once("SIGTERM", (signal) => void shutdown(signal));
+  console.log("ForgetBase worker idle loop started.");
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

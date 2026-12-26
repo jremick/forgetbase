@@ -71,10 +71,11 @@ try {
   evidence.sourceRevision = (await execFile("git", ["rev-parse", "HEAD"])).stdout.trim();
   evidence.dirty = (await execFile("git", ["status", "--porcelain"])).stdout.trim().length > 0;
   await docker("network", "create", network);
+  const databasePassword = randomUUID();
   await docker("run", "-d", "--network", network, "--name", containers[0]!, "--tmpfs", "/var/lib/postgresql/data",
-    "-e", "POSTGRES_DB=forgetbase", "-e", "POSTGRES_USER=forgetbase", "-e", "POSTGRES_PASSWORD=synthetic-proof",
+    "-e", "POSTGRES_DB=forgetbase", "-e", "POSTGRES_USER=forgetbase", "-e", `POSTGRES_PASSWORD=${databasePassword}`,
     "-p", "127.0.0.1::5432", "pgvector/pgvector:pg17@sha256:d2ef61f42ef767baa5a1475393303cc235bcd92febd9d7014eddb48b41f3bad0");
-  const databaseUrl = `postgres://forgetbase:synthetic-proof@127.0.0.1:${await port(containers[0]!, "5432/tcp")}/forgetbase`;
+  const databaseUrl = `postgres://forgetbase:${databasePassword}@127.0.0.1:${await port(containers[0]!, "5432/tcp")}/forgetbase`;
   await waitFor(async () => { await docker("exec", containers[0]!, "pg_isready", "-h", "127.0.0.1", "-U", "forgetbase"); return true; });
   await new Promise<void>((resolveListen) => scanner.listen(0, "127.0.0.1", resolveListen));
   const address = scanner.address();
@@ -84,33 +85,48 @@ try {
   process.env.FORGETBASE_ATTACHMENT_SCANNER_ON_DEMAND = "true";
   process.env.FORGETBASE_ATTACHMENT_SCAN_TIMEOUT_MS = "500";
   delete process.env.FORGETBASE_ATTACHMENT_SCAN_WAKE_TIMEOUT_MS;
-  const startApi = async (apiPort = 0) => {
-    api = buildServer({ databaseUrl, autoMigrate: true, logger: false, attachmentScanRequired: true,
-      attachmentStorageRoot: join(temporary, "attachments") });
-    await api.listen({ host: "0.0.0.0", port: apiPort });
-    const listening = api.server.address();
-    assert(listening && typeof listening !== "string");
+  const createApi = () => buildServer({
+    databaseUrl, autoMigrate: true, logger: false, attachmentScanRequired: true,
+    attachmentStorageRoot: join(temporary, "attachments")
+  });
+  // A Linux bridge cannot reach host loopback. Share just a socket directory
+  // beneath the private temp root, never the attachment data or a LAN port.
+  const socketDir = join(temporary, "proxy");
+  const useSocket = process.platform === "linux";
+  if (useSocket) await mkdir(socketDir);
+  const startApi = async (server: ReturnType<typeof buildServer>, apiPort = 0) => {
+    if (useSocket) {
+      const path = join(socketDir, "api.sock");
+      assert(Buffer.byteLength(path) < 108, "Use a shorter temporary path for the API socket");
+      await server.listen({ path, readableAll: true, writableAll: true });
+      return 0;
+    }
+    await server.listen({ host: "127.0.0.1", port: apiPort });
+    const listening = server.server.address();
+    assert(listening && typeof listening !== "string" && listening.address === "127.0.0.1");
     return listening.port;
   };
-  const apiPort = await startApi();
-  const bootstrap = await fetch(`http://127.0.0.1:${apiPort}/auth/bootstrap`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "resource-proof@example.test", displayName: "Synthetic resource proof" })
+  api = createApi();
+  const bootstrap = await api.inject({
+    method: "POST", url: "/auth/bootstrap",
+    payload: { email: "resource-proof@example.test", displayName: "Synthetic resource proof" }
   });
-  assert.equal(bootstrap.status, 201);
-  const admin = await bootstrap.json() as { secret: string; user: { id: string } };
+  assert.equal(bootstrap.statusCode, 201);
+  const admin = bootstrap.json<{ secret: string; user: { id: string } }>();
+  const apiPort = await startApi(api);
   const authorization = { authorization: `Bearer ${admin.secret}` };
   const template = await readFile(process.argv[3] ?? "infra/docker/nginx.railway-proxy.conf.template", "utf8");
   // Only adapt Railway private DNS/ports for the local Docker host. Preserve
   // proxy timeouts, routes and static serving from the actual template.
   const config = template.replace("${PORT}", "8080")
     .replace("resolver [fd12::10] valid=10s ipv6=off;", "resolver 127.0.0.11 valid=10s ipv6=off;")
-    .replace("api.railway.internal:${FORGETBASE_API_UPSTREAM_PORT}", `host.docker.internal:${apiPort}`);
+    .replace("api.railway.internal:${FORGETBASE_API_UPSTREAM_PORT}",
+      useSocket ? "unix:/tmp/forgetbase-api/api.sock" : `host.docker.internal:${apiPort}`);
   await writeFile(join(temporary, "nginx.conf"), config);
   const nginxImage = (await readFile("infra/docker/railway-proxy.Dockerfile", "utf8")).match(/^FROM (nginx:\S+)/m)?.[1];
   assert(nginxImage);
   await docker("run", "-d", "--network", network, "--name", containers[1]!,
-    ...(process.platform === "darwin" ? [] : ["--add-host", "host.docker.internal:host-gateway"]),
+    ...(useSocket ? ["-v", `${socketDir}:/tmp/forgetbase-api:ro`] : []),
     "-p", "127.0.0.1::8080", "-v", `${join(temporary, "nginx.conf")}:/etc/nginx/conf.d/default.conf:ro`,
     "-v", `${resolve("apps/web/dist")}:/usr/share/nginx/html:ro`, nginxImage);
   const origin = `http://127.0.0.1:${await port(containers[1]!, "8080/tcp")}`;
@@ -149,9 +165,10 @@ try {
   assert.equal(infected.status, 422);
   assert.deepEqual(await infected.json(), { error: "attachment_malware_detected" });
   checks.infectedUpload = infected.status;
-  await api!.close();
+  await api.close();
   process.env.FORGETBASE_ATTACHMENT_SCAN_WAKE_TIMEOUT_MS = "200";
-  await startApi(apiPort);
+  api = createApi();
+  await startApi(api, apiPort);
   mode = "unresponsive";
   started = performance.now();
   const unavailable = await upload();
@@ -167,11 +184,11 @@ try {
   assert.equal(storedFiles, 2, "failed scans must not store file bytes");
   checks.unavailableUpload = { status: unavailable.status, durationMs: Math.round(elapsed), sockets: sockets.size, storedAttachments: 2, storedFiles };
   let workerLog = "";
-  worker = spawn(process.execPath, ["apps/worker/dist/index.js"], { env: { PATH: process.env.PATH, DATABASE_URL: databaseUrl, FORGETBASE_AUTO_MIGRATE: "false" }, stdio: ["ignore", "pipe", "pipe"] });
+  worker = spawn(process.execPath, ["--use-openssl-ca", "apps/worker/dist/index.js"], { env: { PATH: process.env.PATH, DATABASE_URL: databaseUrl, FORGETBASE_AUTO_MIGRATE: "false" }, stdio: ["ignore", "pipe", "pipe"] });
   worker.stdout!.on("data", (chunk) => { workerLog += String(chunk); });
   worker.stderr!.on("data", (chunk) => { workerLog += String(chunk); });
   const exited = new Promise<number | null>((resolveExit) => worker!.once("exit", resolveExit));
-  await waitFor(async () => workerLog.includes("asset-change-reconciliation"));
+  await waitFor(async () => workerLog.includes("ForgetBase worker idle loop started."));
   started = performance.now();
   worker.kill("SIGTERM");
   const shutdownDeadline = new AbortController();

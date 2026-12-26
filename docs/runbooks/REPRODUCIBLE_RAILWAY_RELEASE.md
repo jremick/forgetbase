@@ -12,7 +12,7 @@ deployment IDs, approved origin, release version, source commit, CI results and
 recovery manifest in the private operator record. Do not copy credentials or raw
 production data into Git or release assets.
 
-Use Node 26.10.0 and pnpm 11.7.0 for current `main`. For older release tags, use the runtime pinned in that tag. Required checks are the frozen install,
+Use Node 26.12.1 and pnpm 11.7.0 for current `main`. For older release tags, use the runtime pinned in that tag. Required checks are the frozen install,
 production dependency audit, typecheck, build, PostgreSQL tests, deployment
 defaults, contracts and rendered authenticated reader/admin UAT. CI must be green
 for the commit being released. The isolated Compose proof also verifies paired
@@ -62,6 +62,21 @@ private networking. Preserve the current API port and set the proxy's
 | proxy | `infra/docker/railway-proxy.Dockerfile` | Approved HTTPS origin; `/api/ready` healthcheck |
 | clamav | Same pinned ClamAV image as `compose.yaml` | Serverless enabled; private port 3310; signature volume at `/var/lib/clamav` |
 | pgvector | Existing database | Existing volume and credentials preserved |
+
+The API, worker and web images use Node with the Alpine CA store, guarded at
+`ca-certificates` and `ca-certificates-bundle` version `20261020-r0` or newer.
+Their final build step runs as the runtime user and requires build-time egress:
+eMudhra must fail with `CERT_REVOKED` (Node certificate blocklist) or
+`UNABLE_TO_GET_ISSUER_CERT_LOCALLY` (issuer excluded from the CA store), while
+Resend and GitHub must complete TLS. Other failures do not pass the probe.
+Explicit Node flags also protect startup when Railway service variables replace
+`NODE_OPTIONS`. The worker starts with `node --use-openssl-ca apps/worker/dist/index.js`
+from `/app`. Keep `FORGETBASE_AUTO_MIGRATE=false` on the worker and leave its
+start command unset so Railway uses the image command. The optional web image
+uses the same flag to start Vite preview. The nginx proxy
+has the same CA package guard and uses an HTTP upstream, so it has no outbound
+TLS check. These source changes alone do not deploy or alter Railway service
+variables.
 
 The API requires these additional settings, alongside its existing database,
 authentication, session and origin configuration:
@@ -150,8 +165,10 @@ Operational references: [Railway Dockerfiles](https://docs.railway.com/builds/do
 ## Config as code, shutdown and low-cost running
 
 - `infra/railway/api.json` and `infra/railway/worker.json` declare the Dockerfile,
-  `/ready` healthcheck (api), `ON_FAILURE` restart policy and a 30-second drain
-  window. They apply only once a service's **Config-as-code path** in Railway
+  `/ready` healthcheck (api) and `ON_FAILURE` restart policy. The API drains
+  for up to 180 seconds to cover the 150-second proxy window and allow shutdown
+  time. The worker has 30 seconds to drain.
+  They apply only once a service's **Config-as-code path** in Railway
   points at the file; there is deliberately no root `railway.json`, which would
   apply to every service.
 - Migrations run only in the api, under the repository migration lock, before it
@@ -192,7 +209,10 @@ pnpm exec tsx scripts/verify-railway-resources.ts work/railway-resource-proof
 ```
 
 It creates disposable PostgreSQL and NGINX containers, uses synthetic content,
-and writes `result.json` and a worker shutdown log. It checks actual HTTP uploads
+and writes `result.json` and a worker shutdown log. Bootstrap happens in process
+before listening. NGINX reaches the API through a private Unix socket on Linux
+or through `host.docker.internal` to loopback on macOS. The Docker runtime must
+support that route. The proof checks actual HTTP uploads
 through the repository proxy configuration: a 62-second simulated scanner cold
 start, warm success, infected rejection, a bounded unresponsive scanner with no
 stored attachment, zero readiness traffic to the scanner, static UI without a
