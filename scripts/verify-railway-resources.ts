@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile as execFileCallback, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -67,6 +67,8 @@ const scanner = createServer((socket) => {
 });
 let api: ReturnType<typeof buildServer> | undefined;
 let worker: ReturnType<typeof spawn> | undefined;
+const bootstrapToken = randomBytes(32).toString("base64url");
+delete process.env.FORGETBASE_BOOTSTRAP_TOKEN_FILE;
 try {
   evidence.sourceRevision = (await execFile("git", ["rev-parse", "HEAD"])).stdout.trim();
   evidence.dirty = (await execFile("git", ["status", "--porcelain"])).stdout.trim().length > 0;
@@ -87,6 +89,7 @@ try {
   delete process.env.FORGETBASE_ATTACHMENT_SCAN_WAKE_TIMEOUT_MS;
   const createApi = () => buildServer({
     databaseUrl, autoMigrate: true, logger: false, attachmentScanRequired: true,
+    bootstrapToken, bootstrapTenantId: "tenant_demo",
     attachmentStorageRoot: join(temporary, "attachments")
   });
   // A Linux bridge cannot reach host loopback. Share just a socket directory
@@ -109,7 +112,7 @@ try {
   api = createApi();
   const bootstrap = await api.inject({
     method: "POST", url: "/auth/bootstrap",
-    payload: { email: "resource-proof@example.test", displayName: "Synthetic resource proof" }
+    payload: { bootstrapToken, email: "resource-proof@example.test", displayName: "Synthetic resource proof" }
   });
   assert.equal(bootstrap.statusCode, 201);
   const admin = bootstrap.json<{ secret: string; user: { id: string } }>();
@@ -205,7 +208,7 @@ try {
 } catch (error) {
   await writeFile(join(output, "proxy.log"), await docker("logs", containers[1]!).catch(() => "Proxy did not start"));
   evidence.passed = false;
-  evidence.error = error instanceof Error ? error.message : String(error);
+  evidence.error = (error instanceof Error ? error.message : String(error)).replaceAll(bootstrapToken, "[redacted]");
   process.exitCode = 1;
 } finally {
   worker?.kill("SIGKILL");
