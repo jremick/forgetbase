@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it } from "vitest";
 // CodeQL scans ignored local files or accepts a foreign, empty or unsuccessful analysis.
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
+const nodeVersion = "26.15.1";
 const packageManager = JSON.parse(readFileSync(join(scriptsDir, "../package.json"), "utf8")).packageManager as string;
 const canary = "canary-credential-7f3a9c";
 const runId = "run-0123abcd";
@@ -91,6 +92,23 @@ afterEach(() => {
 });
 
 describe("portable CI entrypoint", () => {
+  it("uses the same Node version for CI, container stages and the release proof", () => {
+    const read = (file: string) => readFileSync(join(scriptsDir, "..", file), "utf8");
+    for (const workflow of ["ci", "private-live-proof"]) {
+      const pins = read(`.github/workflows/${workflow}.yml`).matchAll(/^\s*node-version:\s*["']?([^\s"']+)/gm);
+      expect([...pins].map((pin) => pin[1]), workflow).toEqual([nodeVersion]);
+    }
+    const images = new Set<string>();
+    for (const name of ["node", "release", "railway-api", "railway-proxy", "railway-web", "railway-worker"]) {
+      const stages = [...read(`infra/docker/${name}.Dockerfile`).matchAll(/^FROM (node:\S+)/gm)];
+      expect(stages, name).toHaveLength(name === "railway-proxy" ? 1 : 2);
+      for (const stage of stages) images.add(stage[1]!);
+    }
+    expect(images.size).toBe(1);
+    expect([...images][0]?.split("@")).toEqual([`node:${nodeVersion}-alpine`, expect.stringMatching(/^sha256:[a-f0-9]{64}$/)]);
+    expect(JSON.parse(read("docs/PUBLIC_BETA_RELEASE_PROOF.template.json")).compatibility.node).toBe(nodeVersion);
+  });
+
   const refusals: Array<[string, (fixture: Fixture) => { args?: string[]; env?: Record<string, string | undefined>; recorded: boolean }]> = [
     ["a missing job", () => ({ args: [], recorded: false })],
     ["an unknown job", () => ({ args: ["deploy"], recorded: false })],
@@ -588,7 +606,7 @@ function createFixture(options: { git?: boolean; swift?: "keychain" | "expanded"
     copyFileSync(join(scriptsDir, name), join(repo, "scripts", name));
   }
   chmodSync(join(repo, "scripts/local-ci.sh"), 0o755);
-  writeTool(bin, "node", `if [ "$#" = 1 ] && [ "$1" = --version ]; then echo v26.12.1; exit 0; fi\nexec '${process.execPath}' "$@"\n`);
+  writeTool(bin, "node", `if [ "$#" = 1 ] && [ "$1" = --version ]; then echo v${nodeVersion}; exit 0; fi\nexec '${process.execPath}' "$@"\n`);
   writeTool(bin, "pnpm", fakePnpm(state));
   writeTool(bin, "docker", fakeDocker(state));
   writeTool(bin, "codeql", fakeCodeql(state));
@@ -675,7 +693,7 @@ case "$1" in
       shift
     done
     if [ "$detach" = 1 ]; then printf '%s' "$labels" > "$state/containers/$name"; echo 0123456789ab; exit 0; fi
-    if [ "$entrypoint" = nginx ]; then echo "nginx version: nginx/1.31.0" >&2; else echo v26.12.1; fi ;;
+    if [ "$entrypoint" = nginx ]; then echo "nginx version: nginx/1.31.0" >&2; else echo v${nodeVersion}; fi ;;
   build)
     tag=""; labels=""
     while [ $# -gt 0 ]; do

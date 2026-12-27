@@ -342,6 +342,8 @@ process.exit(1);
     const fixture = github({ statuses });
     const { manifest, ciIssues } = collect(fixture);
 
+    const template = JSON.parse(readFileSync(join(root, "docs/PUBLIC_BETA_RELEASE_PROOF.template.json"), "utf8"));
+    expect(manifest.compatibility.node).toBe(template.compatibility.node);
     expect(manifest.release).toMatchObject({
       commitSha: head, ciHeadSha: head, ciStatus: "passed", ciProvider: "github-commit-status", ciRunUrl: expectedUrl, ciRunUrlKind: kind
     });
