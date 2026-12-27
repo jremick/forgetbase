@@ -4,6 +4,8 @@ Published tags are immutable. Beta releases support self-hosted trials, includin
 
 ## Unreleased
 
+- Update development, CI and container builds to Node.js 26.15.1 LTS.
+
 ## 0.1.0-beta.13 - 2026-11-26
 
 - Require the operator's token file for first-admin setup and record completion once per installation.

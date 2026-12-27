@@ -21,7 +21,7 @@ Expected public beta limits:
 
 ## Quick Start
 
-Prerequisites: Node.js 26.12.1, Docker, and Docker Compose v2. See [Development](docs/DEVELOPMENT.md).
+Prerequisites: Node.js 26.15.1, Docker, and Docker Compose v2. See [Development](docs/DEVELOPMENT.md).
 
 Run these commands from the root of this source checkout. For a published build, use the instructions bundled with its release tag. [Releases](https://github.com/jremick/forgetbase/releases)
 
