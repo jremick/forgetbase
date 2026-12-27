@@ -255,6 +255,12 @@ function checkTemplatePosture(): void {
   requireIncludes("infra/docker/release.Dockerfile", releaseDockerfile, "USER node", "managed Node services run as non-root");
   requireIncludes("infra/docker/railway-api.Dockerfile", railwayApiDockerfile, "USER node", "Railway API image runs as non-root");
   requireIncludes("infra/docker/railway-worker.Dockerfile", railwayWorkerDockerfile, "USER node", "Railway worker image runs as non-root");
+  requireIncludes("infra/docker/railway-worker.Dockerfile", railwayWorkerDockerfile, "ENV FORGETBASE_AUTO_MIGRATE=false", "Railway worker leaves migrations to the API");
+  record(
+    railwayWorkerDockerfile.trimEnd().endsWith('\nCMD ["node", "--use-openssl-ca", "apps/worker/dist/index.js"]') ? "pass" : "fail",
+    "Railway worker startup",
+    "Launch Node directly as PID 1 with the OpenSSL CA store even when NODE_OPTIONS is overridden"
+  );
   requireIncludes("infra/docker/railway-web.Dockerfile", railwayWebDockerfile, "USER node", "Railway web image runs as non-root");
   requireIncludes("infra/docker/railway-proxy.Dockerfile", railwayProxyDockerfile, "pnpm install --frozen-lockfile", "Railway proxy build uses the frozen lockfile");
   requireIncludes("infra/docker/railway-proxy.Dockerfile", railwayProxyDockerfile, "USER nginx", "Railway proxy image runs as non-root");

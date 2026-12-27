@@ -42,9 +42,6 @@ RUN npm install --global pnpm@11.7.0
 
 COPY --from=build --chown=node:node /app /app
 
-# Preserve pnpm's startup sequence and working directories; tsx forwards Node flags.
-RUN node -e "const fs=require('fs');for(const [file,key,before,after] of [['apps/worker/package.json','start','node dist/index.js','node --use-openssl-ca dist/index.js'],['packages/db/package.json','migrate','tsx src/migrate.ts','tsx --use-openssl-ca src/migrate.ts']]){const p=JSON.parse(fs.readFileSync(file,'utf8'));if(p.scripts[key]!==before)throw Error('Unexpected startup command in '+file);p.scripts[key]=after;fs.writeFileSync(file,JSON.stringify(p,null,2)+'\n')}"
-
 ARG FORGETBASE_SOURCE_REVISION
 LABEL org.opencontainers.image.revision=$FORGETBASE_SOURCE_REVISION
 USER node
@@ -54,4 +51,7 @@ RUN timeout 30s node --use-openssl-ca -e "require('https').get('https://dv-g3b-e
   && timeout 30s node --use-openssl-ca -e "require('https').get('https://api.resend.com',r=>{console.log('RESEND_TLS_OK HTTP '+r.statusCode);process.exit(0)}).on('error',e=>{console.error(e.code);process.exit(1)})" \
   && timeout 30s node --use-openssl-ca -e "require('https').get('https://api.github.com/',r=>{console.log('GITHUB_TLS_OK HTTP '+r.statusCode);process.exit(0)}).on('error',e=>{console.error(e.code);process.exit(1)})"
 
-CMD ["sh", "-c", "pnpm db:migrate && pnpm --filter @forgetbase/worker start"]
+# The API owns migrations. The worker checks the schema and receives SIGTERM directly.
+# Keep the explicit CA flag even if a service variable replaces NODE_OPTIONS.
+ENV FORGETBASE_AUTO_MIGRATE=false
+CMD ["node", "--use-openssl-ca", "apps/worker/dist/index.js"]
