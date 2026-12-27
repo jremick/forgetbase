@@ -25,13 +25,15 @@ const versionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const runLabel = "dev.forgetbase.local-ci.run-id";
 const composeFiles = ["-f", "compose.yaml", "-f", "compose.same-origin.yaml"];
 const deploymentServices = ["api", "worker", "web", "proxy"];
+const keychainSource = "packages/local-runtime/src/native/keychain.swift";
+const swiftTarget = `${arch() === "arm64" ? "arm64" : "x86_64"}-apple-macosx13.0`;
 // GitHub default setup languages, query suites and SARIF categories for this repository.
 const codeqlLanguages = {
   "javascript-typescript": { suite: "codeql/javascript-queries:codeql-suites/javascript-code-scanning.qls", build: ["--build-mode=none"] },
   actions: { suite: "codeql/actions-queries:codeql-suites/actions-code-scanning.qls", build: ["--build-mode=none"] },
   swift: {
     suite: "codeql/swift-queries:codeql-suites/swift-code-scanning.qls",
-    build: [`--command=swift build -c release --arch ${arch() === "arm64" ? "arm64" : "x86_64"}`],
+    build: [`--command=swiftc -target ${swiftTarget} -O -c ${keychainSource} -module-cache-path ../swift-cache -o ../forgetbase-keychain.o`],
     platform: "darwin"
   }
 };
@@ -407,13 +409,24 @@ function codeqlSteps(language) {
         if ((await exec(["git", "archive", "--format=tar", `--output=${archive}`, source.headSha])).code !== 0) return ["git archive failed"];
         if ((await exec(["tar", "-x", "-f", archive, "-C", sourceDir])).code !== 0) return ["Could not unpack the source archive"];
         rmSync(archive);
-        return exportIssues(sourceDir);
+        return exportIssues(sourceDir, language);
       }
     },
     {
       id: `codeql-${language}/database`,
       name: `Create the ${language} CodeQL database`,
-      run: async ({ exec }) => {
+      run: async ({ exec, phase }) => {
+        if (language === "swift") {
+          // SwiftPM runs xcrun again under the tracer. Resolve both paths natively and trace only compilation.
+          const selected = await exec(["/usr/bin/xcrun", "--find", "swiftc"], { capture: true });
+          const swiftc = selected.stdout.trim();
+          if (selected.code !== 0 || !isAbsolute(swiftc)) return ["Could not locate the selected Swift compiler"];
+          const sdk = await exec(["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path"], { capture: true });
+          const sdkRoot = sdk.stdout.trim();
+          if (sdk.code !== 0 || !isAbsolute(sdkRoot)) return ["Could not locate the macOS SDK"];
+          phase.env.PATH = dirname(swiftc) + ":" + process.env.PATH;
+          phase.env.SDKROOT = sdkRoot;
+        }
         const created = await exec([settings.codeqlBinary, "database", "create", database, `--language=${language}`, ...config.build,
           `--source-root=${sourceDir}`, `--working-dir=${sourceDir}`, "--threads=0"]);
         return created.code === 0 ? [] : [`codeql database create exited with ${created.code ?? created.signal}`];
@@ -573,7 +586,7 @@ function auditIssues(path) {
   return total === 0 ? [] : [`${total} production vulnerabilities at low severity or above`];
 }
 
-function exportIssues(sourceDir) {
+function exportIssues(sourceDir, language) {
   const tree = git(["ls-tree", "-r", "-z", source.headSha]);
   if (tree.code !== 0) return ["Could not list the HEAD tree"];
   const expected = tree.stdout.split("\0").filter(Boolean)
@@ -582,6 +595,12 @@ function exportIssues(sourceDir) {
     .map(([, path]) => path)
     .sort();
   const actual = listFiles(sourceDir).map((path) => relative(sourceDir, path).split(sep).join("/")).sort();
+  if (language === "swift") {
+    const inputs = actual.filter((path) => path.endsWith(".swift") && path !== "Package.swift");
+    if (inputs.length !== 1 || inputs[0] !== keychainSource) {
+      return ["Swift source set changed. Update the traced build to cover every Swift source."];
+    }
+  }
   return actual.join("\n") === expected.join("\n")
     ? []
     : [`The exported tree has ${actual.length} files; HEAD has ${expected.length}`];
