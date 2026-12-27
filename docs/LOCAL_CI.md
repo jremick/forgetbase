@@ -6,7 +6,7 @@ the resources it created. The Actions workflows stay in place until a replacemen
 
 ## Prerequisites
 
-- Linux with Bash, Git and `tar`. `codeql-swift` needs macOS instead.
+- Linux with Bash, Git and `tar`. `codeql-swift` needs macOS with `xcrun`, `swiftc` and the macOS SDK.
 - Node.js 26.12.1 and pnpm 11.7.0 first on `PATH`. The entrypoint refuses other versions. CodeQL jobs
   record the Node.js version but do not require pnpm.
 - Playwright Chromium system packages. Install them once with root access:
@@ -38,6 +38,17 @@ Read `$LOCAL_CI_EVIDENCE_DIR/result.json` for the outcome. For a quick check of 
 | `release-check` | `release-artifacts`, `dependency-audit`, `verify`, `private-live-proof`, stopping at the first failure | Per job |
 | `codeql-javascript-typescript`, `codeql-actions`, `codeql-swift` | CodeQL analysis of an exact `git archive` export of `HEAD` | 60 min |
 | `cleanup` | Removes this run ID's containers, Compose project, images and scratch directory | None |
+
+### Swift analysis
+
+`codeql-swift` resolves the selected compiler and SDK before tracing. It compiles
+`packages/local-runtime/src/native/keychain.swift` directly with `swiftc`, targeting the macOS 13
+minimum in `Package.swift`. This avoids SwiftPM running SDK discovery or a package manifest under
+Rosetta. The object and module cache stay in the run's scratch directory. The helper never executes.
+If the exported Swift sources change, update the traced command and its source check together.
+
+Confirm that the database builds and the Swift SARIF records successful extraction of `keychain.swift`
+before accepting a toolchain change. A standalone compiler run only verifies compilation.
 
 ## Inputs
 

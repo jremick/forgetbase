@@ -463,6 +463,40 @@ describe("portable CI entrypoint", () => {
       .toMatchObject({ status: "passed", cleanup: { ok: true } });
   }, 60_000);
 
+  it("codeql-swift requires macOS and compiles the Keychain source without traced SwiftPM or SDK discovery", () => {
+    const fixture = createFixture({ swift: "keychain" });
+    const run = runEntry(fixture, ["codeql-swift"], { DEVELOPER_DIR: process.env.DEVELOPER_DIR });
+    const result = readResult(fixture);
+    const create = calls(fixture).find((call) => call.command.startsWith("codeql database create "));
+    if (process.platform !== "darwin") {
+      expect(run.status).not.toBe(0);
+      expect(result.checks[0]?.issues.join(" ")).toContain("codeql-swift must run on darwin");
+      expect(create).toBeUndefined();
+      return;
+    }
+
+    // Replay only the compiler command. The CodeQL fixture emits no SARIF and cannot certify the job.
+    const command = create?.command.match(/ --command=(.+?)(?: --|$)/)?.[1];
+    expect(command, run.stderr).toMatch(/^swiftc /);
+    const env = Object.fromEntries(create!.env);
+    expect(env.SDKROOT).toBe(execFileSync("/usr/bin/xcrun", ["--sdk", "macosx", "--show-sdk-path"], { encoding: "utf8" }).trim());
+    expect(join(env.PATH!.split(":")[0]!, "swiftc")).toBe(execFileSync("/usr/bin/xcrun", ["--find", "swiftc"], { encoding: "utf8" }).trim());
+    const args = command!.split(" ").slice(1);
+    expect(args).toContain("packages/local-runtime/src/native/keychain.swift");
+    expect(args).toContain(`${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macosx13.0`);
+    execFileSync("swiftc", args, { cwd: fixture.repo, env, timeout: 90_000 });
+    expect(readFileSync(join(fixture.base, "forgetbase-keychain.o")).length).toBeGreaterThan(0);
+    expect(run.status).toBe(1);
+    expect(result.checks.at(-1)).toMatchObject({ id: "codeql-swift/analyze", status: "failed" });
+    expect(result.cleanup.ok).toBe(true);
+
+    const expanded = createFixture({ swift: "expanded" });
+    const refused = runEntry(expanded, ["codeql-swift"]);
+    expect(refused.status).toBe(1);
+    expect(readResult(expanded).checks.flatMap((check) => check.issues).join(" ")).toContain("Swift source set changed");
+    expect(calls(expanded).some((call) => call.command.startsWith("codeql database create "))).toBe(false);
+  }, 120_000);
+
   it("codeql scans an exact export of HEAD and leaves alert triage to the controller", () => {
     const fixture = createFixture();
     mkdirSync(join(fixture.repo, "node_modules/pkg"), { recursive: true });
@@ -530,7 +564,7 @@ describe("portable CI entrypoint", () => {
   );
 });
 
-function createFixture(options: { git?: boolean } = {}): Fixture {
+function createFixture(options: { git?: boolean; swift?: "keychain" | "expanded" } = {}): Fixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "forgetbase-local-ci-")));
   folders.push(base);
   const repo = join(base, "repo");
@@ -542,6 +576,13 @@ function createFixture(options: { git?: boolean } = {}): Fixture {
   writeFileSync(join(repo, "package.json"), `${JSON.stringify({ name: "fixture", version: "0.1.0", private: true, packageManager })}\n`);
   writeFileSync(join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
   writeFileSync(join(repo, "packages/db/migrations/001_fixture.sql"), "SELECT 1;\n");
+  if (options.swift) {
+    const keychain = "packages/local-runtime/src/native/keychain.swift";
+    mkdirSync(dirname(join(repo, keychain)), { recursive: true });
+    copyFileSync(join(scriptsDir, "..", keychain), join(repo, keychain));
+    copyFileSync(join(scriptsDir, "../Package.swift"), join(repo, "Package.swift"));
+    if (options.swift === "expanded") writeFileSync(join(repo, "zzz.swift"), "struct Extra {}\n");
+  }
   writeFileSync(join(repo, ".gitignore"), "node_modules/\nwork/\n.env\n");
   for (const name of ["local-ci.sh", "local-ci.mjs", "prepare-release.mjs"]) {
     copyFileSync(join(scriptsDir, name), join(repo, "scripts", name));
