@@ -41,14 +41,14 @@ CMD ["pnpm", "--filter", "@forgetbase/worker", "start"]
 FROM node-runtime AS migrate
 CMD ["pnpm", "db:migrate"]
 
-FROM nginx:1.31.9-alpine-slim@sha256:5bfced78d24d644270bedb0a9968697042e38d5c03fb6354603df025279c1cbe AS web
+FROM nginx:1.31.11-alpine-slim@sha256:16e1ee2677b0d3bd86f318c5d92e53e77fd84ee60a51313f712b805367059865 AS web
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
 COPY infra/docker/nginx.web.conf /etc/nginx/conf.d/default.conf
 RUN sed -i 's|^pid .*;|pid /tmp/nginx.pid;|' /etc/nginx/nginx.conf \
   && chown -R nginx:nginx /etc/nginx/conf.d /var/cache/nginx /var/run
 USER nginx
 
-FROM nginx:1.31.9-alpine-slim@sha256:5bfced78d24d644270bedb0a9968697042e38d5c03fb6354603df025279c1cbe AS proxy
+FROM nginx:1.31.11-alpine-slim@sha256:16e1ee2677b0d3bd86f318c5d92e53e77fd84ee60a51313f712b805367059865 AS proxy
 COPY infra/docker/nginx.same-origin.conf /etc/nginx/conf.d/default.conf
 RUN sed -i 's|^pid .*;|pid /tmp/nginx.pid;|' /etc/nginx/nginx.conf \
   && chown -R nginx:nginx /etc/nginx/conf.d /var/cache/nginx /var/run
